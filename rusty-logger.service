@@ -1,0 +1,11 @@
+[Unit]
+Description=rusty-logger
+
+[Service]
+Type=simple
+ExecStart=/home/smiley/Code/logger-rs/target/debug/logger-rs
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

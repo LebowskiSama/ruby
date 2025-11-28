@@ -1,0 +1,14 @@
+[package]
+name = "logger-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = "0.4.42"
+chrono-tz = "0.10.4"
+crossbeam = "0.8.4"
+ctrlc = "3.5.0"
+fern = "0.7.1"
+humantime = "2.3.0"
+log = "0.4.28"
+serialport = "4.8.1"

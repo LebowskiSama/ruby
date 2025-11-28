@@ -1,0 +1,169 @@
+use serialport;
+use std::io::{BufRead, BufWriter, Write};
+use std::process::exit;
+use std::thread;
+use crossbeam::channel::{unbounded};
+use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use log::{error, info};
+use ctrlc;
+
+// use chrono::prelude::*;
+use chrono_tz::Asia::Singapore;
+
+#[macro_export]
+macro_rules! sg_epoch {
+    () => {{
+        let now = chrono::Utc::now();
+        let singapore_time = now.with_timezone(&Singapore);
+        singapore_time.timestamp_millis()
+    }};
+}
+
+#[macro_export]
+macro_rules! sg_human {
+    () => {{
+        let now = chrono::Utc::now();
+        let singapore_time = now.with_timezone(&Singapore);
+        singapore_time.format("%Y%m%d-%H-%M-%S").to_string()
+    }};
+}
+
+macro_rules! file_size_mb {
+    ($filepath:expr) => {{
+        std::fs::metadata($filepath)
+            .map(|meta| meta.len() as f64 / 1_048_576.0)
+            .unwrap_or_else(|e| {
+                error!("Failed to fetch metadata for {}: {}", $filepath, e);
+                exit(1);
+            })
+    }};
+}
+
+macro_rules! create_file {
+    () => {{
+        let now = sg_human!();
+        let fpath = format!("/mnt/datadrive/{},datalog.bin", now);
+        info!("Creating binary dump for data logging at: {}", fpath);
+        
+        let file = File::create(&fpath).unwrap_or_else(|e| {
+            error!("Can't create binary file for writing: {}", e);
+            exit(1);
+        });
+
+        let writer = BufWriter::new(file);
+
+        (writer, fpath)
+    }}
+}
+
+fn main() {
+    setup_logger().expect("Failed to setup logger");
+
+    // crossbeam channel
+    let (tx, rx) = unbounded::<String>();
+    let running = Arc::new(AtomicBool::new(true));
+    let r = running.clone();
+
+    ctrlc::set_handler(move || {
+        r.store(false, Ordering::SeqCst);
+    }).unwrap_or_else(|e| {
+        error!("Error setting up Ctrl-C handler: {e}");
+        exit(1);
+    });
+
+
+    // writer thread
+    let writer_handle = thread::spawn(move || {
+        
+        let (mut writer, mut fpath) = create_file!();
+        let mut buffer = Vec::with_capacity(1024);
+        
+        
+        while let Ok(line) = rx.recv() {
+            buffer.push(line);
+            if buffer.len() >= 512 {
+                for s in &buffer {
+                    writer.write_all(s.as_bytes()).unwrap_or_else(|e| {
+                        error!("Write failed: {e}");
+                        exit(1);
+                    });
+                }
+                writer.flush().unwrap_or_else(|e| {
+                    error!("Flush Failed: {e}");
+                    exit(1);
+                });
+                buffer.clear();
+            }
+
+            if file_size_mb!(&fpath) > 128. {
+                (writer, fpath) = create_file!();
+            }
+        }
+        
+        // graceful exit in case of ctrl-c or system crash
+        for s in &buffer {
+            writer.write_all(s.as_bytes()).unwrap_or_else(|e| {
+                error!("Write failed: {e}");
+                exit(1);
+            });
+        }
+        writer.flush().unwrap();
+    });
+
+    
+    let serial_port = serialport::new("/dev/ttyACM0".to_string(), 115200)
+        .timeout(std::time::Duration::from_millis(100))
+        .open()
+        .unwrap_or_else(|e| {
+            error!("Failed to open serial port: {e}");
+            exit(1);
+        });
+    
+    
+    let mut reader = std::io::BufReader::new(serial_port);
+    let mut line = String::new();
+    
+    info!("Collecting data.");
+
+    while running.load(Ordering::SeqCst) {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(n) if n > 0 => {
+                let final_line = format!("{}_{}", sg_epoch!(), line);
+                tx.send(final_line).unwrap_or_else(|e| {
+                    error!("Failed to send string across threads: {e}");
+                    exit(1);
+                });
+            }
+            _ => {println!("Empty line from serial port or Error reading line");}
+        };
+        
+    }
+
+    drop(tx);
+    writer_handle.join().unwrap_or_else(|e| {
+        error!("Writer thread panicked: {:?}", e);
+        exit(1);
+    });
+}
+
+fn setup_logger() -> Result<(), fern::InitError> {
+    fern::Dispatch::new()
+        .format(|out, message, record| {
+            out.finish(format_args!(
+                "[{} {} {}] {}",
+                sg_human!(),
+                record.level(),
+                record.target(),
+                message
+            ))
+        })
+        .level(log::LevelFilter::Debug)
+        .chain(std::io::stdout())
+        .chain(fern::log_file("/mnt/datadrive/logs")?)
+        .apply()?;
+    
+    Ok(())
+}
