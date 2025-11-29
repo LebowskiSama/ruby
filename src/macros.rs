@@ -18,7 +18,7 @@ macro_rules! sg_human {
 
 #[macro_export]
 macro_rules! file_size_mb {
-    ($filepath:expr) => {{
+    ($filepath: expr) => {{
         std::fs::metadata($filepath)
             .map(|meta| meta.len() as f64 / 1_048_576.0)
             .unwrap_or_else(|e| {

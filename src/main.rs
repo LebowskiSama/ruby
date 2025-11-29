@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use log::{error, info};
 use ctrlc;
+use redis;
+use bytemuck;
 
 pub mod logger;
 #[macro_use]
@@ -51,8 +53,18 @@ fn main() {
         error!("Failed to open serial port: {e}");
         exit(1);
     });
+
+    let redis_client = redis::Client::open("redis://127.0.0.1/").unwrap_or_else(|e| {
+        error!("Failed to establish redis client: {e}");
+        exit(1);
+    });
+    let mut redis_conn = redis_client.get_connection().unwrap_or_else(|e| {
+        error!("Failed to open redis connection: {e}");
+        exit(1);
+    });
+    info!("Successfully established redis client");
     
-    let writer_handle = spawn_writer_thread(rx);
+    let writer_handle = spawn_writer_thread(rx, redis_conn);
 
     let mut buf = [0u8; 3];
     let mut payload = [0u8; FRAME_LEN];
@@ -98,13 +110,42 @@ fn main() {
     });
 }
 
-fn spawn_writer_thread(rx: Receiver<Sample>) -> thread::JoinHandle<()>{
+fn spawn_writer_thread(rx: Receiver<Sample>, mut redis_conn: redis::Connection) -> thread::JoinHandle<()>{
     thread::spawn(move || {
         let (mut writer, mut fpath) = create_file!();
         
         let mut last_flush = Instant::now();
+        let mut redis_frame: Vec<i16> = Vec::new();
+        let mut redis_t: i64 = 0;
         
         while let Ok(sample) = rx.recv() {
+            
+            if redis_t == 0 {
+                redis_t = sample.ts;
+            }
+
+            if sample.ts - redis_t <= 8000 {
+                redis_frame.push(sample.x);
+                redis_frame.push(sample.y);
+                redis_frame.push(sample.z);
+            } else {
+                if redis_frame.is_empty() {
+                    continue;
+                }
+                let bytes: &[u8] = bytemuck::cast_slice(redis_frame.as_slice());
+                let _res: redis::RedisResult<usize> = redis::cmd("PUBLISH")
+                                .arg("vib:8s")
+                                .arg(bytes)
+                                .query(&mut redis_conn);
+
+                // rotate buffer
+                redis_frame.clear();
+                redis_t = sample.ts;
+                redis_frame.push(sample.x);
+                redis_frame.push(sample.y);
+                redis_frame.push(sample.z);
+            }
+            
             writeln!(writer, "{},{},{},{}", sample.ts, sample.x, sample.y, sample.z).unwrap_or_else(|e| {
                 error!{"Error writing line to CSV: {}", e}
             });
