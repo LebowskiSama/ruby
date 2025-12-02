@@ -42,7 +42,7 @@ macro_rules! create_file {
 
         let mut writer = BufWriter::with_capacity(8 * 1024 * 1024, file);
 
-        writeln!(writer, "ts,x,y,z").unwrap_or_else(|e| {
+        writeln!(writer, "ts_lo,ts_hi,x,y,z").unwrap_or_else(|e| {
                 error!("Error writing CSV headers at {}: {}", fpath, e);
             });
 
